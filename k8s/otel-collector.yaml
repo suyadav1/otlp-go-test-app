@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: monitoring
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: "0.0.0.0:4317"
+          http:
+            endpoint: "0.0.0.0:4318"
+
+    processors:
+      batch:
+
+    exporters:
+      debug:
+        verbosity: detailed
+        sampling_initial: 1
+        sampling_thereafter: 1
+
+    service:
+      pipelines:
+        logs:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [debug]
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [debug]
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: otel-collector
+  namespace: monitoring
+spec:
+  selector:
+    matchLabels:
+      app: otel-collector
+  template:
+    metadata:
+      labels:
+        app: otel-collector
+    spec:
+      containers:
+      - name: collector
+        image: mcr.microsoft.com/azuremonitor/containerinsights/cidev:opentelemetry-collector
+        ports:
+        - containerPort: 4317  # gRPC port
+          hostPort: 28332
+        - containerPort: 4318  # HTTP port
+          hostPort: 28331
+        volumeMounts:
+        - name: otel-collector-config
+          mountPath: /etc/otelcol/
+        command:
+        - "/otelcol"
+        - "--config=/etc/otelcol/config.yaml"
+      volumes:
+      - name: otel-collector-config
+        configMap:
+          name: otel-collector-config

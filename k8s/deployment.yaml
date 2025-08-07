@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: sample-logging-app
+  labels:
+    app: sample-logging-app
+    version: v1.0.0
+spec:
+  selector:
+    matchLabels:
+      app: sample-logging-app
+  template:
+    metadata:
+      labels:
+        app: sample-logging-app
+        version: v1.0.0
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/health"
+    spec:
+      containers:
+      - name: sample-logging-app
+        image: mcr.microsoft.com/azuremonitor/containerinsights/cidev:sample-go-logging-app-final
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        env:
+        - name: NODE_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIP
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: "http://$(NODE_IP):28331"
+        - name: OTEL_SERVICE_NAME
+          value: "sample-logging-app"
+        - name: OTEL_SERVICE_VERSION
+          value: "1.0.0"
+        - name: OTEL_RESOURCE_ATTRIBUTES
+          value: "service.name=sample-logging-app,service.version=1.0.0,deployment.environment=production"
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          successThreshold: 1
+          failureThreshold: 3
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 1001
+          runAsGroup: 1001
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+      securityContext:
+        fsGroup: 1001
+      serviceAccountName: sample-logging-app
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sample-logging-app
+  labels:
+    app: sample-logging-app
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sample-logging-app
+spec:
+  selector:
+    app: sample-logging-app
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+  type: LoadBalancer
