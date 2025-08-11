@@ -9,7 +9,7 @@ This is a Go application that demonstrates OpenTelemetry (OTEL) instrumentation 
 - **Multiple Work Types**: Simulates different types of work (fast, slow, default)
 - **Structured Logging**: Uses `slog` with context-aware logging
 - **Nested Spans**: Demonstrates hierarchical tracing with database and API calls
-- **OTLP HTTP Export**: Sends traces to an OTLP collector via HTTP
+- **OTLP gRPC Export**: Sends traces and logs to an OTLP collector via gRPC
 
 ## Prerequisites
 
@@ -77,10 +77,19 @@ The application demonstrates hierarchical tracing with:
 ## OpenTelemetry Configuration
 
 The application is configured to:
-- Export traces via OTLP HTTP to `http://localhost:4318/v1/traces`
+- Export traces via OTLP gRPC to `localhost:4318`
+- Export logs via OTLP gRPC to `localhost:4318` (custom implementation)
 - Use always-sample strategy (samples 100% of traces)
 - Include service name and version in resource attributes
 - Use trace context propagation
+
+### gRPC vs HTTP Implementation
+
+This application has been migrated from OTLP HTTP to OTLP gRPC:
+- **Traces**: Uses official `otlptracegrpc` exporter for better performance
+- **Logs**: Uses custom gRPC client with protobuf serialization (logs gRPC exporter not available in v1.37.0)
+- **Protocol**: gRPC provides better performance and streaming capabilities
+- **Port**: Configured to use port 4318 with gRPC protocol (non-standard but configurable)
 
 ## Setting up an OTLP Collector (Optional)
 
@@ -350,5 +359,42 @@ Each event includes relevant attributes providing detailed context about the ope
 
 - `go.opentelemetry.io/otel` - Core OpenTelemetry SDK
 - `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` - HTTP middleware
-- `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp` - OTLP HTTP exporter
+- `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc` - OTLP gRPC trace exporter
 - `go.opentelemetry.io/otel/sdk` - OpenTelemetry SDK components
+- `go.opentelemetry.io/proto/otlp` - OTLP protobuf definitions for custom log exporter
+- `google.golang.org/grpc` - gRPC client libraries
+- `google.golang.org/protobuf` - Protocol Buffers for Go
+
+## Testing gRPC Implementation
+
+Use the provided test script to verify the gRPC functionality:
+
+```bash
+# Make the script executable
+chmod +x test-grpc-endpoints.sh
+
+# Run the gRPC test
+./test-grpc-endpoints.sh
+```
+
+This script will:
+1. Start the OpenTelemetry collector with gRPC configuration
+2. Start the Go application
+3. Test all endpoints with HTTP requests
+4. Generate logs and traces via gRPC
+5. Clean up processes
+
+For manual testing with a gRPC collector:
+
+```bash
+# Use the gRPC collector configuration
+./otelcol --config=collector-config-grpc.yaml
+
+# In another terminal, run the app
+export OTEL_EXPORTER_OTLP_ENDPOINT="localhost:4318"
+go run main.go
+
+# Test endpoints
+curl http://localhost:8080/health
+curl http://localhost:8080/simulate?type=fast
+```

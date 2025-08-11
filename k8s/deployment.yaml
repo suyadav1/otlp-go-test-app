@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
       - name: sample-logging-app
-        image: mcr.microsoft.com/azuremonitor/containerinsights/cidev:sample-go-logging-app-final
+        image: mcr.microsoft.com/azuremonitor/containerinsights/cidev:sample-go-logging-app-grpc-final
         imagePullPolicy: Always
         ports:
         - containerPort: 8080

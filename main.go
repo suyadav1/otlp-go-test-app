@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -13,19 +12,19 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.28.0"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/protobuf/proto"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	logscollectorpb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
-	tracecollectorpb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
-	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 )
 
 const (
@@ -36,13 +35,15 @@ const (
 var (
 	tracer       trace.Tracer
 	otlpEndpoint string
+	grpcConn     *grpc.ClientConn
+	logClient    logscollectorpb.LogsServiceClient
 )
 
 func main() {
 	// Initialize OpenTelemetry
 	ctx := context.Background()
 
-	// Set up OTLP trace exporter
+	// Set up OTLP gRPC exporters
 	traceProvider, err := initOTLP(ctx)
 	if err != nil {
 		slog.Error("Failed to initialize OTLP", "error", err)
@@ -51,6 +52,9 @@ func main() {
 	defer func() {
 		if err := traceProvider.Shutdown(ctx); err != nil {
 			slog.Error("Failed to shutdown tracer", "error", err)
+		}
+		if grpcConn != nil {
+			grpcConn.Close()
 		}
 	}()
 
@@ -82,220 +86,7 @@ func main() {
 	}
 }
 
-// CustomTraceExporter implements sdktrace.SpanExporter interface
-type CustomTraceExporter struct {
-	endpoint string
-}
-
-// NewCustomTraceExporter creates a new custom trace exporter
-func NewCustomTraceExporter(endpoint string) *CustomTraceExporter {
-	return &CustomTraceExporter{
-		endpoint: endpoint,
-	}
-}
-
-// ExportSpans exports spans to OTLP endpoint with hex string trace/span IDs
-func (e *CustomTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
-	if len(spans) == 0 {
-		return nil
-	}
-
-	// Convert spans to OTLP format with hex string trace/span IDs
-	otlpSpans := make([]*tracepb.Span, 0, len(spans))
-
-	for _, span := range spans {
-		// Convert attributes
-		attrs := make([]*commonpb.KeyValue, 0, len(span.Attributes()))
-		for _, attr := range span.Attributes() {
-			var value *commonpb.AnyValue
-			switch attr.Value.Type() {
-			case attribute.STRING:
-				value = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: attr.Value.AsString()}}
-			case attribute.INT64:
-				value = &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: attr.Value.AsInt64()}}
-			case attribute.BOOL:
-				value = &commonpb.AnyValue{Value: &commonpb.AnyValue_BoolValue{BoolValue: attr.Value.AsBool()}}
-			case attribute.FLOAT64:
-				value = &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: attr.Value.AsFloat64()}}
-			default:
-				value = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: attr.Value.AsString()}}
-			}
-
-			attrs = append(attrs, &commonpb.KeyValue{
-				Key:   string(attr.Key),
-				Value: value,
-			})
-		}
-
-		// Convert events
-		events := make([]*tracepb.Span_Event, 0, len(span.Events()))
-		for _, event := range span.Events() {
-			eventAttrs := make([]*commonpb.KeyValue, 0, len(event.Attributes))
-			for _, attr := range event.Attributes {
-				var value *commonpb.AnyValue
-				switch attr.Value.Type() {
-				case attribute.STRING:
-					value = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: attr.Value.AsString()}}
-				case attribute.INT64:
-					value = &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: attr.Value.AsInt64()}}
-				case attribute.BOOL:
-					value = &commonpb.AnyValue{Value: &commonpb.AnyValue_BoolValue{BoolValue: attr.Value.AsBool()}}
-				case attribute.FLOAT64:
-					value = &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: attr.Value.AsFloat64()}}
-				default:
-					value = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: attr.Value.AsString()}}
-				}
-
-				eventAttrs = append(eventAttrs, &commonpb.KeyValue{
-					Key:   string(attr.Key),
-					Value: value,
-				})
-			}
-
-			events = append(events, &tracepb.Span_Event{
-				TimeUnixNano: uint64(event.Time.UnixNano()),
-				Name:         event.Name,
-				Attributes:   eventAttrs,
-			})
-		}
-
-		// Convert span status
-		var status *tracepb.Status
-		if span.Status().Code != codes.Unset {
-			statusCode := tracepb.Status_STATUS_CODE_UNSET
-			switch span.Status().Code {
-			case codes.Ok:
-				statusCode = tracepb.Status_STATUS_CODE_OK
-			case codes.Error:
-				statusCode = tracepb.Status_STATUS_CODE_ERROR
-			}
-
-			status = &tracepb.Status{
-				Code:    statusCode,
-				Message: span.Status().Description,
-			}
-		}
-
-		// Convert span kind
-		var kind tracepb.Span_SpanKind
-		switch span.SpanKind() {
-		case trace.SpanKindInternal:
-			kind = tracepb.Span_SPAN_KIND_INTERNAL
-		case trace.SpanKindServer:
-			kind = tracepb.Span_SPAN_KIND_SERVER
-		case trace.SpanKindClient:
-			kind = tracepb.Span_SPAN_KIND_CLIENT
-		case trace.SpanKindProducer:
-			kind = tracepb.Span_SPAN_KIND_PRODUCER
-		case trace.SpanKindConsumer:
-			kind = tracepb.Span_SPAN_KIND_CONSUMER
-		default:
-			kind = tracepb.Span_SPAN_KIND_UNSPECIFIED
-		}
-
-		// Convert trace ID and span ID to hex strings for OTLP
-		traceIDHex := span.SpanContext().TraceID().String()
-		spanIDHex := span.SpanContext().SpanID().String()
-		parentSpanIDHex := ""
-		if span.Parent().IsValid() {
-			parentSpanIDHex = span.Parent().SpanID().String()
-		}
-
-		// Create OTLP span with hex string IDs
-		otlpSpan := &tracepb.Span{
-			TraceId:                []byte(traceIDHex),
-			SpanId:                 []byte(spanIDHex),
-			TraceState:             span.SpanContext().TraceState().String(),
-			ParentSpanId:           []byte(parentSpanIDHex),
-			Name:                   span.Name(),
-			Kind:                   kind,
-			StartTimeUnixNano:      uint64(span.StartTime().UnixNano()),
-			EndTimeUnixNano:        uint64(span.EndTime().UnixNano()),
-			Attributes:             attrs,
-			DroppedAttributesCount: uint32(span.DroppedAttributes()),
-			Events:                 events,
-			DroppedEventsCount:     uint32(span.DroppedEvents()),
-			Status:                 status,
-		}
-
-		otlpSpans = append(otlpSpans, otlpSpan)
-
-		slog.Debug("Converting span to OTLP with hex string IDs",
-			"name", span.Name(),
-			"trace_id", traceIDHex,
-			"span_id", spanIDHex,
-		)
-	}
-
-	// Create resource attributes
-	resourceAttrs := []*commonpb.KeyValue{
-		{
-			Key:   "service.name",
-			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: serviceName}},
-		},
-		{
-			Key:   "service.version",
-			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: serviceVersion}},
-		},
-	}
-
-	// Create the OTLP traces request
-	request := &tracecollectorpb.ExportTraceServiceRequest{
-		ResourceSpans: []*tracepb.ResourceSpans{
-			{
-				Resource: &resourcepb.Resource{
-					Attributes: resourceAttrs,
-				},
-				ScopeSpans: []*tracepb.ScopeSpans{
-					{
-						Scope: &commonpb.InstrumentationScope{
-							Name:    serviceName,
-							Version: serviceVersion,
-						},
-						Spans: otlpSpans,
-					},
-				},
-			},
-		},
-	}
-
-	// Serialize to protobuf
-	data, err := proto.Marshal(request)
-	if err != nil {
-		return fmt.Errorf("failed to marshal trace protobuf: %w", err)
-	}
-
-	// Send HTTP request
-	url := "http://" + e.endpoint + "/v1/traces"
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("failed to create trace request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/x-protobuf")
-	req.Header.Set("User-Agent", "otlp-go-sample/1.0.0")
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send traces: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("trace export failed with status: %d", resp.StatusCode)
-	}
-
-	slog.Debug("Successfully exported traces with hex string trace/span IDs", "count", len(spans))
-	return nil
-}
-
-// Shutdown shuts down the exporter
-func (e *CustomTraceExporter) Shutdown(ctx context.Context) error {
-	return nil
-}
-
-// initOTLP initializes OpenTelemetry tracer provider with custom trace exporter
+// initOTLP initializes OpenTelemetry tracer provider with gRPC exporters
 func initOTLP(ctx context.Context) (*sdktrace.TracerProvider, error) {
 	// Create resource with service information
 	res, err := resource.New(ctx,
@@ -308,13 +99,13 @@ func initOTLP(ctx context.Context) (*sdktrace.TracerProvider, error) {
 		return nil, fmt.Errorf("failed to create resource: %w", err)
 	}
 
-	// Set up OTLP HTTP endpoint
+	// Set up OTLP gRPC endpoint
 	otlpEndpoint = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	if otlpEndpoint == "" {
-		otlpEndpoint = "http://localhost:4318"
+		otlpEndpoint = "localhost:4318"
 	}
 
-	// remove http:// prefix if present
+	// Remove protocol prefix if present
 	if len(otlpEndpoint) > 7 && otlpEndpoint[:7] == "http://" {
 		otlpEndpoint = otlpEndpoint[7:]
 	}
@@ -322,10 +113,16 @@ func initOTLP(ctx context.Context) (*sdktrace.TracerProvider, error) {
 		otlpEndpoint = otlpEndpoint[8:]
 	}
 
-	slog.Info("Configuring OTLP exporter", "endpoint", otlpEndpoint, "logs_endpoint", "http://"+otlpEndpoint+"/v1/logs")
+	slog.Info("Configuring OTLP gRPC exporters", "endpoint", otlpEndpoint)
 
-	// Create custom trace exporter that sends hex string trace/span IDs
-	traceExporter := NewCustomTraceExporter(otlpEndpoint)
+	// Create gRPC trace exporter
+	traceExporter, err := otlptracegrpc.New(ctx,
+		otlptracegrpc.WithEndpoint(otlpEndpoint),
+		otlptracegrpc.WithInsecure(),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create trace exporter: %w", err)
+	}
 
 	// Create tracer provider
 	tp := sdktrace.NewTracerProvider(
@@ -334,15 +131,24 @@ func initOTLP(ctx context.Context) (*sdktrace.TracerProvider, error) {
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
 	)
 
-	// Register as global provider
+	// Set up gRPC connection for logs
+	grpcConn, err = grpc.NewClient(otlpEndpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create gRPC connection: %w", err)
+	}
+
+	// Create gRPC log client
+	logClient = logscollectorpb.NewLogsServiceClient(grpcConn)
+
+	// Register as global providers
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 
 	return tp, nil
 }
 
-// sendOTLPLogs creates protobuf log data and sends it to OTLP endpoint
-func sendOTLPLogs(ctx context.Context, level string, message string, attributes map[string]interface{}) error {
+// logWithOTLP creates a log record and sends it via gRPC
+func logWithOTLP(ctx context.Context, level string, message string, attributes map[string]interface{}) {
 	span := trace.SpanFromContext(ctx)
 	spanCtx := span.SpanContext()
 
@@ -374,6 +180,8 @@ func sendOTLPLogs(ctx context.Context, level string, message string, attributes 
 			av = &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: v}}
 		case bool:
 			av = &commonpb.AnyValue{Value: &commonpb.AnyValue_BoolValue{BoolValue: v}}
+		case float64:
+			av = &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: v}}
 		default:
 			av = &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: fmt.Sprintf("%v", v)}}
 		}
@@ -407,14 +215,9 @@ func sendOTLPLogs(ctx context.Context, level string, message string, attributes 
 		Attributes:     attrs,
 	}
 
-	// Add trace context as hex strings if available
-	if spanCtx.IsValid() {
-		// Convert trace ID and span ID to hex string format for OTLP
-		traceIDHex := spanCtx.TraceID().String()
-		spanIDHex := spanCtx.SpanID().String()
-		logRecord.TraceId = []byte(traceIDHex)
-		logRecord.SpanId = []byte(spanIDHex)
-	}
+	// Note: We're not setting the binary TraceId/SpanId fields on the log record
+	// to avoid garbage values in the collector output. The trace correlation
+	// is maintained through the string attributes added above.
 
 	// Create resource attributes
 	resourceAttrs := []*commonpb.KeyValue{
@@ -448,40 +251,12 @@ func sendOTLPLogs(ctx context.Context, level string, message string, attributes 
 		},
 	}
 
-	// Serialize to protobuf
-	data, err := proto.Marshal(request)
-	if err != nil {
-		return fmt.Errorf("failed to marshal protobuf: %w", err)
-	}
-
-	// Send HTTP request
-	url := "http://" + otlpEndpoint + "/v1/logs"
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/x-protobuf")
-	req.Header.Set("User-Agent", "otlp-go-sample/1.0.0")
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send logs: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("logs export failed with status: %d", resp.StatusCode)
-	}
-
-	return nil
-}
-
-// logWithOTLP creates a log record and sends it to OTLP endpoint in protobuf format
-func logWithOTLP(ctx context.Context, level string, message string, attributes map[string]interface{}) {
-	if err := sendOTLPLogs(ctx, level, message, attributes); err != nil {
-		slog.Error("Failed to send logs to OTLP", "error", err)
+	// Send gRPC request
+	if logClient != nil {
+		_, err := logClient.Export(ctx, request)
+		if err != nil {
+			slog.Error("Failed to send logs via gRPC", "error", err)
+		}
 	}
 }
 
@@ -598,6 +373,7 @@ func simulateHandler(w http.ResponseWriter, r *http.Request) {
 		))
 
 		span.SetAttributes(attribute.String("error", err.Error()))
+		span.SetStatus(codes.Error, err.Error())
 		slog.ErrorContext(ctx, "Simulation failed", "error", err)
 		logWithOTLP(ctx, "ERROR", "Simulation failed", map[string]interface{}{
 			"error": err.Error(),
@@ -954,6 +730,7 @@ func generateActivity(ctx context.Context, counter int) {
 
 		// Simulate an error occasionally
 		span.SetAttributes(attribute.String("error.type", "simulated_error"))
+		span.SetStatus(codes.Error, "This is a simulated error for testing purposes")
 		slog.ErrorContext(ctx, "Simulated error for demonstration",
 			"counter", counter,
 			"error", "This is a simulated error for testing purposes",
