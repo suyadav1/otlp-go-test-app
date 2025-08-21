@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
       - name: sample-logging-app
-        image: mcr.microsoft.com/azuremonitor/containerinsights/cidev:sample-go-logging-app-final
+        image: mcr.microsoft.com/azuremonitor/containerinsights/cidev:sample-go-logging-app-ai-final
         imagePullPolicy: Always
         ports:
         - containerPort: 8080
@@ -39,7 +39,7 @@ spec:
         - name: OTEL_SERVICE_VERSION
           value: "1.0.0"
         - name: OTEL_RESOURCE_ATTRIBUTES
-          value: "service.name=sample-logging-app,service.version=1.0.0,deployment.environment=production"
+          value: "microsoft.applicationId=b4102367-b11f-4b23-bc66-f2b32f7a846a,service.name=sample-logging-app,service.version=1.0.0,deployment.environment=production"
         resources:
           requests:
             memory: "64Mi"

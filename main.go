@@ -237,6 +237,10 @@ func (e *CustomTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.
 			Key:   "service.version",
 			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: serviceVersion}},
 		},
+		{
+			Key:   "microsoft.applicationId",
+			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "b4102367-b11f-4b23-bc66-f2b32f7a846a"}},
+		},
 	}
 
 	// Create the OTLP traces request
@@ -302,6 +306,7 @@ func initOTLP(ctx context.Context) (*sdktrace.TracerProvider, error) {
 		resource.WithAttributes(
 			semconv.ServiceName(serviceName),
 			semconv.ServiceVersion(serviceVersion),
+			attribute.String("microsoft.applicationId", "b4102367-b11f-4b23-bc66-f2b32f7a846a"),
 		),
 	)
 	if err != nil {
@@ -425,6 +430,10 @@ func sendOTLPLogs(ctx context.Context, level string, message string, attributes 
 		{
 			Key:   "service.version",
 			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: serviceVersion}},
+		},
+		{
+			Key:   "microsoft.applicationId",
+			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "b4102367-b11f-4b23-bc66-f2b32f7a846a"}},
 		},
 	}
 
